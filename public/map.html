@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HomeLens Map</title>
+    <link
+      rel="stylesheet"
+      href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      crossorigin=""
+    />
+    <style>
+      html,
+      body,
+      #map {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #e5e7eb;
+      }
+      .drop-cursor {
+        cursor: crosshair !important;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="map"></div>
+    <script
+      src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+      crossorigin=""
+    ></script>
+    <script>
+      const map = L.map('map', {
+        center: [22.5, 79.0],
+        zoom: 5,
+        minZoom: 3,
+        maxZoom: 19,
+        maxBounds: [[-85, -180], [85, 180]],
+        maxBoundsViscosity: 1.0,
+        zoomControl: false,
+        keyboard: true,
+      });
+
+      L.control.scale({ imperial: false, position: 'bottomleft' }).addTo(map);
+
+      const largePinIcon = L.divIcon({
+        className: 'homelens-custom-pin',
+        html: '<div style="width:28px;height:28px;border-radius:50% 50% 50% 0;background:#14213D;border:3px solid #C8A24A;transform:rotate(-45deg);box-shadow:0 4px 10px rgba(20,33,61,0.45);display:flex;align-items:center;justify-content:center;"><div style="width:8px;height:8px;border-radius:50%;background:#FAF6EE;transform:rotate(45deg);"></div></div>',
+        iconSize: [28, 28],
+        iconAnchor: [14, 28],
+      });
+
+      let marker = null;
+      let activeLayers = [];
+      let tileErrorCount = 0;
+
+      function attachErrorHandler(layer) {
+        layer.on('tileerror', () => {
+          tileErrorCount += 1;
+          if (tileErrorCount >= 4) {
+            tileErrorCount = 0;
+            if (map.getZoom() > 10) {
+              map.zoomOut(1);
+            }
+          }
+        });
+        return layer;
+      }
+
+      function setLayer(name) {
+        activeLayers.forEach((l) => map.removeLayer(l));
+        activeLayers = [];
+        tileErrorCount = 0;
+
+        if (name === 'satellite') {
+          activeLayers.push(
+            attachErrorHandler(
+              L.tileLayer(
+                'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+                { attribution: 'Tiles &copy; Esri', maxNativeZoom: 16, maxZoom: 19 }
+              )
+            ).addTo(map)
+          );
+        } else if (name === 'hybrid') {
+          activeLayers.push(
+            attachErrorHandler(
+              L.tileLayer(
+                'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+                { attribution: 'Tiles &copy; Esri', maxNativeZoom: 16, maxZoom: 19 }
+              )
+            ).addTo(map)
+          );
+          activeLayers.push(
+            L.tileLayer(
+              'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+              { maxNativeZoom: 16, maxZoom: 19 }
+            ).addTo(map)
+          );
+        } else {
+          activeLayers.push(
+            attachErrorHandler(
+              L.tileLayer(
+                'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+                { attribution: 'Tiles &copy; Esri', maxNativeZoom: 15, maxZoom: 19 }
+              )
+            ).addTo(map)
+          );
+        }
+      }
+
+      function setPin(lat, lng) {
+        if (marker) {
+          marker.setLatLng([lat, lng]);
+        } else {
+          marker = L.marker([lat, lng], {
+            draggable: true,
+            icon: largePinIcon,
+          }).addTo(map);
+          marker.on('dragend', () => {
+            const pos = marker.getLatLng();
+            window.parent.postMessage(
+              { type: 'pinMoved', lat: pos.lat, lng: pos.lng },
+              '*'
+            );
+          });
+        }
+      }
+
+      map.on('click', (e) => {
+        map.invalidateSize({ animate: false });
+        const wrapped = map.wrapLatLng(e.latlng);
+        const lat = wrapped.lat;
+        const lng = wrapped.lng;
+        if (Number.isNaN(lat) || Number.isNaN(lng) || lat < -85 || lat > 85 || lng < -180 || lng > 180) {
+          return;
+        }
+        setPin(lat, lng);
+        window.parent.postMessage(
+          { type: 'pinMoved', lat, lng },
+          '*'
+        );
+      });
+
+      setLayer('map');
+
+      window.addEventListener('message', (event) => {
+        const msg = event.data || {};
+        if (msg.type === 'setView' && msg.lat != null && msg.lng != null) {
+          const z = Math.min(17, msg.zoom || 15);
+          map.setView([msg.lat, msg.lng], z, { animate: true });
+        } else if (msg.type === 'setPin' && msg.lat != null && msg.lng != null) {
+          setPin(msg.lat, msg.lng);
+        } else if (msg.type === 'setLayer') {
+          setLayer(msg.name || 'map');
+        } else if (msg.type === 'setMode') {
+          const el = document.getElementById('map');
+          if (msg.mode === 'drop') {
+            el.classList.add('drop-cursor');
+          } else {
+            el.classList.remove('drop-cursor');
+          }
+        } else if (msg.type === 'zoomIn') {
+          if (map.getZoom() < 17) map.zoomIn();
+        } else if (msg.type === 'zoomOut') {
+          map.zoomOut();
+        } else if (msg.type === 'resetMap') {
+          if (marker) {
+            map.removeLayer(marker);
+            marker = null;
+          }
+          map.setView([22.5, 79.0], 5, { animate: true });
+          map.invalidateSize({ animate: false });
+        } else if (msg.type === 'refresh') {
+          map.invalidateSize({ animate: false });
+          if (marker) {
+            map.setView(marker.getLatLng(), map.getZoom(), { animate: false });
+          }
+        }
+      });
+
+      window.parent.postMessage({ type: 'ready' }, '*');
+    </script>
+  </body>
+</html>
